@@ -1,0 +1,83 @@
+name: Playwright Tests
+
+# WHEN the pipeline runs
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '30 3 * * *'    # every day 03:30 UTC (= 09:00 IST). Cron is always UTC.
+  workflow_dispatch:        # adds a manual "Run workflow" button
+
+jobs:
+  test:
+    name: ${{ matrix.browser }} tests
+    runs-on: ubuntu-latest  # a fresh Linux VM for every run
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false      # one browser failing must not cancel the other
+      matrix:
+        browser: [chrome, edge]   # => 2 parallel jobs
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci          # exact versions from package-lock.json
+
+      - name: Install browser
+        run: npx playwright install --with-deps ${{ matrix.browser == 'edge' && 'msedge' || 'chrome' }}
+
+      - name: Run tests
+        run: npx playwright test --project=${{ matrix.browser }}
+
+      - name: Upload HTML report
+        if: always()         # even when tests fail
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ matrix.browser }}
+          path: playwright-report/
+          retention-days: 14
+
+  notify:
+    name: Email report
+    needs: test
+    if: always()             # send the mail whether tests passed or failed
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download both reports
+        uses: actions/download-artifact@v4
+        with:
+          path: reports
+
+      - name: Zip reports
+        run: cd reports && zip -r ../playwright-reports.zip .
+
+      - name: Send email
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          to: ${{ secrets.MAIL_TO }}
+          from: Playwright CI <${{ secrets.MAIL_USERNAME }}>
+          subject: "SauceDemo tests: ${{ needs.test.result }} (${{ github.event_name }})"
+          body: |
+            Result: ${{ needs.test.result }}
+            Trigger: ${{ github.event_name }}
+            Branch: ${{ github.ref_name }}
+            Full run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            The Chrome and Edge HTML reports are attached (unzip, open index.html).
+          attachments: playwright-reports.zip
